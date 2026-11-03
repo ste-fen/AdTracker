@@ -7,7 +7,7 @@ from google_sheets import (
 )
 from meta_ads import query_meta_ads
 from tiktok_ads import query_tiktok_ads_with_details
-from google_ads import query_google_ad_library
+from google_ads import query_google_ad_library_batch
 from datetime import datetime
 from ftplib import FTP, FTP_TLS, all_errors
 import json
@@ -164,7 +164,31 @@ def main(
     max_results_per_platform = int(max_results_per_platform) if max_results_per_platform else 500
     country_code = country_code or "AT"
 
-    for entry in search_terms:
+    # Google (BigQuery) bills per scanned bytes and scans the full table per query,
+    # so all Google searches are bundled into a single query up front.
+    google_entry_indexes = []
+    google_searches = []
+    for entry_index, entry in enumerate(search_terms):
+        google_date_from = parse_date(entry["date_from"], "%Y-%m-%d")
+        google_date_to = parse_date(entry["date_to"], "%Y-%m-%d")
+        if entry["fetch_google"] and google_date_from and google_date_to:
+            google_entry_indexes.append(entry_index)
+            google_searches.append(
+                {"term": entry["term"], "min_date": google_date_from, "max_date": google_date_to}
+            )
+
+    google_results_by_entry = {}
+    if google_searches:
+        print(f"Fetching Google data for {len(google_searches)} terms in one query...")
+        batch_results = query_google_ad_library_batch(
+            google_searches,
+            max_results=max_results_per_platform,
+            country_code=country_code,
+        )
+        google_results_by_entry = dict(zip(google_entry_indexes, batch_results))
+        print("-" * 100)
+
+    for entry_index, entry in enumerate(search_terms):
         term = entry["term"]
         date_from = entry["date_from"]
         date_to = entry["date_to"]
@@ -235,17 +259,10 @@ def main(
             print("-" * 100)
 
         if fetch_google:
-            print(f"Fetching Google data for term '{term}' from {google_date_from} to {google_date_to}...")
             if not google_date_from or not google_date_to:
                 print(f"Skipping Google fetch for term '{term}' due to invalid dates.")
             else:
-                google_results = query_google_ad_library(
-                    term,
-                    google_date_from,
-                    google_date_to,
-                    max_results=max_results_per_platform,
-                    country_code=country_code,
-                )
+                google_results = google_results_by_entry.get(entry_index, [])
             google_count = result_count(google_results)
             print(f"{google_count} Google results for term '{term}'")
             if google_count > 0:
