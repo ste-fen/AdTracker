@@ -1,6 +1,7 @@
 from google_sheets import (
     clear_results_sheets,
     read_search_terms,
+    read_prompts,
     write_tiktok_results_to_sheet,
     write_meta_results_to_sheet,
     write_google_results_to_sheet,
@@ -159,6 +160,9 @@ def main(
     print("Clearing results sheets before crawler start...")
     clear_results_sheets()
     search_terms = read_search_terms()
+    # Read the prompt templates once per run instead of once per term and platform,
+    # which kept hitting the Sheets "read requests per minute" quota.
+    prompts = read_prompts()
     all_meta_ads = []
     json_terms = []
     max_results_per_platform = int(max_results_per_platform) if max_results_per_platform else 500
@@ -236,7 +240,7 @@ def main(
             print(f"{meta_count} Meta results for term '{term}'")
             if meta_count > 0:
                 print(f"Writing Meta results for term '{term}'...")
-                write_meta_results_to_sheet(meta_results, term, country_code)
+                write_meta_results_to_sheet(meta_results, term, country_code, prompts=prompts)
             print("-" * 100)
 
         if fetch_tiktok:
@@ -267,7 +271,7 @@ def main(
             print(f"{google_count} Google results for term '{term}'")
             if google_count > 0:
                 print(f"Writing Google results for term '{term}'...")
-                write_google_results_to_sheet(google_results, term)
+                write_google_results_to_sheet(google_results, term, prompts=prompts)
             print("-" * 100)
 
         json_terms.append(

@@ -5,6 +5,11 @@ import google.auth
 import requests
 from google.oauth2.service_account import Credentials
 from gspread.exceptions import APIError
+try:
+    # gspread >= 6: retries 429 (quota) and 5xx responses with exponential backoff.
+    from gspread.http_client import BackOffHTTPClient
+except ImportError:  # pragma: no cover - older gspread without backoff support
+    BackOffHTTPClient = None
 from config import GOOGLE_SHEET_ID, GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE
 from report_classification import (
     DEFAULT_PROMPTS,
@@ -20,10 +25,13 @@ SCOPES = [
 
 if GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE:
     creds = Credentials.from_service_account_file(GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE, scopes=SCOPES)
-    client = gspread.authorize(creds)
 else:
     # On Cloud Run, prefer ADC from the attached runtime service account.
     creds, _ = google.auth.default(scopes=SCOPES)
+
+if BackOffHTTPClient is not None:
+    client = gspread.authorize(creds, http_client=BackOffHTTPClient)
+else:
     client = gspread.authorize(creds)
 RESULT_SHEET_TITLES = ["Results_Meta", "Results_TikTok", "Results_Google"]
 
@@ -378,7 +386,7 @@ def write_tiktok_results_to_sheet(results, search_term):
         _free_space_and_append_row(sheet, row)
     _keep_default_row_height(sheet)
 
-def write_meta_results_to_sheet(results, search_term, country_code=None):
+def write_meta_results_to_sheet(results, search_term, country_code=None, prompts=None):
     # Check if results is None or empty
     if not results:
         print(f"No results to write for search term '{search_term}'.")
@@ -407,7 +415,8 @@ def write_meta_results_to_sheet(results, search_term, country_code=None):
     # Prepare rows for batch writing
     rows = []
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    prompts = read_prompts()
+    if prompts is None:
+        prompts = read_prompts()
 
     # Collect all unique age_range and gender combinations for dynamic columns
     dynamic_columns = set()
@@ -517,7 +526,7 @@ def write_meta_results_to_sheet(results, search_term, country_code=None):
     _free_space_and_retry_append(sheet, rows)
     _keep_default_row_height(sheet)
 
-def write_google_results_to_sheet(results, search_term):
+def write_google_results_to_sheet(results, search_term, prompts=None):
     # Check if results is None or empty
     if not results:
         print(f"No results to write for search term '{search_term}'.")
@@ -538,7 +547,8 @@ def write_google_results_to_sheet(results, search_term):
     rows = []
     results_rows = [dict(row) for row in results]
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    prompts = read_prompts()
+    if prompts is None:
+        prompts = read_prompts()
     for result in results_rows:
         # Extract fields using integer indices
         advertiser_id = result.get('advertiser_id')
