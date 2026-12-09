@@ -7,3 +7,4 @@ python-dotenv
 google-cloud-bigquery
 streamlit
 playwright
+anthropic>=2.18,<3

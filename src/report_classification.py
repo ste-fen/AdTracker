@@ -6,7 +6,16 @@ DEFAULT_PROMPTS is used for any prompt that is missing there.
 
 Templates use {placeholders} that are filled from the ad data, see
 META_PLACEHOLDERS and GOOGLE_PLACEHOLDERS. Unknown placeholders are left as-is.
+
+The rendered prompts are sent to the Claude API (ANTHROPIC_API_KEY).
 """
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+
+import anthropic
+
+from config import CLAUDE_EFFORT, CLAUDE_MAX_PARALLEL, CLAUDE_MODEL
 
 META_PLACEHOLDERS = {
     "search_term": "Suchbegriff",
@@ -112,13 +121,70 @@ def render_prompt(template, values):
         return template
 
 
-def _call_classifier(prompt):
-    """Send a rendered prompt to the AIT or LLM API and return the answer text.
+_client = None
+_client_unavailable = False
+# Each ad needs several prompts; run them in parallel to keep crawls fast.
+_executor = ThreadPoolExecutor(max_workers=CLAUDE_MAX_PARALLEL)
 
-    Placeholder: returns an empty string until the real API is wired in.
+
+def _get_client():
+    """Create the Claude client once. Returns None if no credentials are configured."""
+    global _client, _client_unavailable
+    if _client is None and not _client_unavailable:
+        if not os.getenv("ANTHROPIC_API_KEY"):
+            print("ANTHROPIC_API_KEY ist nicht gesetzt - Meldespalten bleiben leer.")
+            _client_unavailable = True
+        else:
+            _client = anthropic.Anthropic(max_retries=4)
+    return _client
+
+
+def _call_classifier(prompt):
+    """Send a rendered prompt to Claude and return the answer text.
+
+    Errors are logged and yield an empty string, so one failed call never
+    aborts a whole crawl.
     """
-    # TODO: call AIT or LLM API here with `prompt`.
-    return ""
+    client = _get_client()
+    if client is None:
+        return ""
+    try:
+        response = client.beta.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=16000,
+            output_config={"effort": CLAUDE_EFFORT},
+            # Re-run on a fallback model if a safety classifier declines the request.
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            messages=[{"role": "user", "content": prompt}],
+        )
+    except anthropic.AuthenticationError:
+        print("Claude API: ungültiger ANTHROPIC_API_KEY.")
+        return ""
+    except anthropic.RateLimitError:
+        print("Claude API: Rate Limit auch nach Wiederholungen erreicht.")
+        return ""
+    except anthropic.APIStatusError as exc:
+        print(f"Claude API Fehler {exc.status_code}: {exc.message}")
+        return ""
+    except anthropic.APIConnectionError as exc:
+        print(f"Claude API nicht erreichbar: {exc}")
+        return ""
+
+    if response.stop_reason == "refusal":
+        category = response.stop_details.category if response.stop_details else None
+        print(f"Claude hat die Anfrage abgelehnt (Kategorie: {category}).")
+        return ""
+    if response.stop_reason == "max_tokens":
+        print("Claude-Antwort wurde wegen max_tokens abgeschnitten.")
+
+    return "".join(block.text for block in response.content if block.type == "text").strip()
+
+
+def _run_prompts(prompts_by_field):
+    """Run several rendered prompts in parallel; returns {field: answer}."""
+    futures = {field: _executor.submit(_call_classifier, prompt) for field, prompt in prompts_by_field.items()}
+    return {field: future.result() for field, future in futures.items()}
 
 
 def _first(value):
@@ -147,11 +213,11 @@ def classify_meta_ad(ad, prompts, search_term="", country_code=""):
         "beneficiary_payers": ", ".join(p.get("payer", "") for p in ad.get("beneficiary_payers", [])),
         "ad_url": f"https://www.facebook.com/ads/library/?id={ad_id}" if ad_id else "",
     }
-    return {
-        "reporting_reason": _call_classifier(render_prompt(prompts["meta_reporting_reason"], values)),
-        "reporting_reasons_text": _call_classifier(render_prompt(prompts["meta_reporting_reasons_text"], values)),
-        "specific_laws": _call_classifier(render_prompt(prompts["meta_specific_laws"], values)),
-    }
+    return _run_prompts({
+        "reporting_reason": render_prompt(prompts["meta_reporting_reason"], values),
+        "reporting_reasons_text": render_prompt(prompts["meta_reporting_reasons_text"], values),
+        "specific_laws": render_prompt(prompts["meta_specific_laws"], values),
+    })
 
 
 def classify_google_ad(ad, prompts, search_term=""):
@@ -170,7 +236,7 @@ def classify_google_ad(ad, prompts, search_term=""):
         "ad_format": ad.get("ad_format_type") or "",
         "ad_url": ad.get("creative_page_url") or "",
     }
-    return {
-        "begruendung": _call_classifier(render_prompt(prompts["google_begruendung"], values)),
-        "sachverhalt": _call_classifier(render_prompt(prompts["google_sachverhalt"], values)),
-    }
+    return _run_prompts({
+        "begruendung": render_prompt(prompts["google_begruendung"], values),
+        "sachverhalt": render_prompt(prompts["google_sachverhalt"], values),
+    })

@@ -21,6 +21,12 @@ TIKTOK_CLIENT_SECRET = os.getenv("TIKTOK_CLIENT_SECRET")
 # Google Ad Library API
 GOOGLE_BIGQUERY_SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_BIGQUERY_SERVICE_ACCOUNT_FILE")
 
+# Claude API (fills the reporting columns from the configured prompts).
+# ANTHROPIC_API_KEY is read directly by the Anthropic SDK.
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
+CLAUDE_EFFORT = os.getenv("CLAUDE_EFFORT", "medium")  # low | medium | high | xhigh | max
+CLAUDE_MAX_PARALLEL = int(os.getenv("CLAUDE_MAX_PARALLEL", "4"))
+
 def update_env_file(key, value):
     """ Update .env file with a new key-value pair """
     env_file = ".env"
