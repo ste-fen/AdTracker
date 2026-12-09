@@ -1,5 +1,6 @@
 import requests
 import os
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from config import META_APP_ID, META_APP_SECRET, update_env_file
 
@@ -69,6 +70,16 @@ def query_meta_ads(term, delivery_date_min=None, delivery_date_max=None, max_ads
         "access_token": token,
         "fields": "id,ad_creation_time,ad_creative_bodies,ad_creative_link_captions,ad_creative_link_descriptions,ad_creative_link_titles,ad_delivery_start_time,ad_delivery_stop_time,ad_snapshot_url,age_country_gender_reach_breakdown,beneficiary_payers,bylines,currency,delivery_by_region,demographic_distribution,estimated_audience_size,eu_total_reach,impressions,page_id,page_name,publisher_platforms,spend,target_ages,target_gender,target_locations"
     }
+
+    # Meta requires ad_delivery_date_min < ad_delivery_date_max (strictly).
+    if delivery_date_min and delivery_date_max:
+        if delivery_date_min > delivery_date_max:
+            print(f"Meta: Von-Datum {delivery_date_min} liegt nach Bis-Datum {delivery_date_max} - Daten werden getauscht.")
+            delivery_date_min, delivery_date_max = delivery_date_max, delivery_date_min
+        if delivery_date_min == delivery_date_max:
+            # Single-day search: extend the upper bound by one day.
+            next_day = datetime.strptime(delivery_date_max, "%Y-%m-%d") + timedelta(days=1)
+            delivery_date_max = next_day.strftime("%Y-%m-%d")
 
     # Add delivery date filters if provided
     if delivery_date_min:

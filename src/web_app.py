@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
@@ -63,18 +64,29 @@ class LiveUILogStream:
         self.max_chars = max_chars
         self._buffer = io.StringIO()
         self._scroll_nonce = 0
+        # redirect_stdout is process-wide, so worker threads (e.g. the parallel
+        # Claude calls) also write here. Streamlit may only be touched from the
+        # script thread; other threads just buffer and get rendered later.
+        self._owner_thread = threading.get_ident()
+        self._lock = threading.Lock()
+
+    def _in_owner_thread(self):
+        return threading.get_ident() == self._owner_thread
 
     def write(self, text):
         text = "" if text is None else str(text)
         if not text:
             return 0
 
-        self._buffer.write(text)
-        self._render()
+        with self._lock:
+            self._buffer.write(text)
+        if self._in_owner_thread():
+            self._render()
         return len(text)
 
     def flush(self):
-        self._render()
+        if self._in_owner_thread():
+            self._render()
 
     def log_line(self, message):
         self.write(f"{message}\n")
@@ -83,7 +95,8 @@ class LiveUILogStream:
         return self._buffer.getvalue()
 
     def _render(self):
-        text = self._buffer.getvalue()
+        with self._lock:
+            text = self._buffer.getvalue()
         if len(text) > self.max_chars:
             text = text[-self.max_chars :]
         with self.placeholder.container():
